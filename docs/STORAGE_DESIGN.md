@@ -384,7 +384,8 @@ struct SegmentBuffer {
 struct ObjectContext {
     buffers: Vec<SegmentBuffer>, // ALL chunks (complete object). Allocated from DRAMPool.
     state: AtomicU8,             // ObjectState: Ready | Filling
-    chunks_ready: AtomicU32,     // Advances per batch during promotion fill
+    progress_tx: Mutex<Option<watch::Sender<bool>>>, // Filling only: wakes coalesced waiters
+    promotion_failure: AtomicU8, // PromotionFailureReason, set before progress_tx drops
     stats: AccessStats,          // LFU access score for the cache policy
 }
 // Neither context stores total_len or chunk counts: they derive from LoValue.len
@@ -392,7 +393,7 @@ struct ObjectContext {
 
 // ObjectState values encoded in the AtomicU8:
 //   Ready    — fully filled, servable
-//   Filling  — promotion in progress (§7.3.4); chunks_ready tracks progress
+//   Filling  — promotion in progress (§7.3.4); not servable until Ready
 
 struct StreamingContext {
     buffers: Vec<SegmentBuffer>, // Rotating window of X buffers. Allocated from NVMePool.
@@ -404,9 +405,9 @@ struct StreamingContext {
 
 **ObjectContext (DRAMPool — long-lived, complete):**
 - ALL N buffers for the entire object allocated upfront from DRAMPool segment
-- `state = Filling` during promotion (§7.3.4): batched ReadFixed fills buffers, `chunks_ready` advances per batch
+- `state = Filling` during promotion (§7.3.4): batched ReadFixed fills buffers; the entry stays `Filling` until every read lands
 - `state = Ready`: all buffers filled, object servable
-- A GET that finds `Filling` does not wait: Tiered reads NVMe independently (§7.3.5). Dram mode never has `Filling` objects (only Tiered promotion creates them); both Dram GET paths panic on one
+- A Tiered GET that finds `Filling` waits on the promotion and is then served from DRAM (§7.3.5). Dram mode never has `Filling` objects (only Tiered promotion creates them); both Dram GET paths panic on one
 - Stored in: `DRAMPool.objects` (`ObjectMaps`)
 
 **StreamingContext (NVMePool — short-lived, partial window):**
@@ -670,7 +671,7 @@ async fn stream_batched(buffers: &mut [SegmentBuffer], fd: RawFd, total_len: u64
 See §6.2 for full struct definitions. Summary:
 
 - **StreamingContext** (NVMePool): rotating window of X buffers, used for SET writes and GET serve-and-discard. Short-lived.
-- **ObjectContext** (DRAMPool): complete allocation of ALL N buffers, with `ObjectState` (`Ready` or `Filling{chunks_ready, total}`). Long-lived. Coalescing point for concurrent GETs during promotion.
+- **ObjectContext** (DRAMPool): complete allocation of ALL N buffers, with `ObjectState` (`Ready` or `Filling`). Long-lived. Coalescing point for concurrent GETs during promotion.
 
 #### 7.3.3 BLOB.TCP_SET / BLOB.RDMA_SET Flows
 
@@ -774,7 +775,7 @@ Spawn tokio task with StreamingContext (X buffers from NVMePool):
 **GET + DRAMPool miss + promotion (direct fill into DRAMPool):**
 ```
 1. Alloc FULL ObjectContext in DRAMPool segment (N buffers for entire object)
-2. Insert into DRAMPool HashMap with state = Filling{chunks_ready: 0, total: N}
+2. Insert into DRAMPool HashMap with state = Filling (with a watch channel for waiters)
 3. Spawn tokio task — reads directly into DRAMPool buffers in batches:
 
   for batch_start in 0..total_chunks step X:
@@ -782,37 +783,42 @@ Spawn tokio task with StreamingContext (X buffers from NVMePool):
     
     // Single batch ReadFixed directly into DRAMPool buffers
     io_layer.submit_read_batch(fd, &dram_buffers[batch_start..batch_start+batch_size], base_offset=batch_start*chunk_size, chunk_size)
+    // As each chunk lands, send it to the original client (TCP reply buffer / EFA fi_write)
     await batch_completion
-    
-    // Batch complete — advance contiguous progress
-    object_context.state = Filling{ chunks_ready: batch_start + batch_size, total: N }
-    // Wake coalesced waiters: they can now serve bytes [0..(batch_start+batch_size)*chunk_size]
 
-4. Set state = Ready. Wake all remaining waiters.
-5. Serve the original request from the now-complete ObjectContext.
+4. All reads done: mark_ready() sets state = Ready and wakes every waiter.
+   On an NVMe read error: set_promotion_failure() wakes the waiters with the
+   failure, and the half-filled entry is removed from the map.
+5. Reply to the original request.
 ```
 
-**Why batched for promotion:** `chunks_ready` advances by X at a time (one batch). After a batch completes, all chunks `[0..chunks_ready]` are contiguous and valid. Waiters can safely serve `[0..chunks_ready * chunk_size]` — no holes, no out-of-order risk. CQEs within a batch may arrive in any order; we wait for the whole batch before advancing.
+**Why batched for promotion:** X caps the ReadFixed SQEs in flight per object, as on the
+NVMe streaming path. The entry stays `Filling` until every batch has landed; there is no
+partial-progress counter, so a waiter is never served part of an object.
 
 #### 7.3.5 Coalescing During Promotion
 
-**Not implemented.** A Tiered GET that finds its object `Filling` reads NVMe
-independently (`cmd_get_tiered`, `TODO: coalesce`), so concurrent GETs during a
-promotion duplicate the NVMe read. (Dram mode never has `Filling` objects.)
-
-Planned design:
+A Tiered GET that finds its object `Filling` does not read NVMe again. It joins the
+promotion that is already running (`serve_filling_or_became_ready` in `engine.rs`):
 
 ```
 GET arrives → ObjectContext exists, state = Filling:
   - Do NOT start a new NVMe read or allocate NVMePool buffers
-  - Register as a waiter on this ObjectContext
-  - Wake and serve when chunks_ready covers the request (or state = Ready)
+  - ObjectContext::subscribe() → a receiver on the leader's watch channel
+  - Spawn a waiter task (serve_coalesced_waiter) that awaits the channel:
+      true  (mark_ready)            → serve from DRAM (cmd_get_from_dram)
+      false (set_promotion_failure) → reply ERR_DISK_READ
+  - subscribe() returns None if the promotion ended between the checks:
+      Ready  → serve from DRAM now
+      failed → reply ERR_DISK_READ
 ```
 
-All concurrent GETs for a key would then share the single fill: the `Filling` map entry
-is the coalescing point, with no separate singleflight structure. It needs a
-waiter/notify channel on `ObjectContext`; `advance_chunks_ready` advances the counter
-but notifies no one today.
+All concurrent GETs for a key share the single fill: the `Filling` map entry is the
+coalescing point, with no separate singleflight structure. Each waiter is served by the
+same `cmd_get_from_dram` path as a DRAM hit, over TCP or EFA, and counts as a cache hit.
+INFO `largeobj_coalesced_reads` counts the GETs that joined a promotion. A failed
+promotion counts one `largeobj_disk_read_errors` (the leader's), not one per waiter.
+(Dram mode never has `Filling` objects.)
 
 #### 7.3.6 Buffer Budget
 
@@ -844,7 +850,7 @@ Pool exhaustion mid-stream: impossible. Buffers are allocated once at the start 
 - **Client disconnect mid-SET:** unlink partial file, no LoValue created
 - **Server crash mid-SET:** orphan file without LoValue → reconciliation deletes
 - **Invariant:** `LoValue exists ⟺ NVMe file is complete AND CRC-verified`
-- **Promotion correctness:** ObjectContext in `Filling` state is visible but only servable up to `chunks_ready * chunk_size` bytes. `chunks_ready` advances by batch (X chunks at a time) — never partial batches. Waiters blocked on content beyond `chunks_ready` wait for the next batch to complete.
+- **Promotion correctness:** ObjectContext in `Filling` state is visible but not servable. It turns `Ready` only after every chunk is read (`mark_ready`, Release ordering; readers check `is_ready`, Acquire). Waiters wait for that, or for the failure signal.
 
 ### 7.4 Chunk Size Selection
 

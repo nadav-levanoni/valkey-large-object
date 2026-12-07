@@ -151,7 +151,7 @@ DRAMPool keeps two maps under one lock, changed together only through `ObjectMap
 ### 4.6 Interaction with existing mechanisms
 
 1. Segment shrink (`try_shrink`) is unchanged and remains the server-memory-pressure path; inline reclaim is the pool-full path. Both change the map under the same write lock, so they never interleave.
-2. Request coalescing on `Filling` entries is still not implemented. Reads during a promotion count as misses and do not touch the score, so a newly promoted object starts at `LFU_INIT_VAL`.
+2. A GET that finds a `Filling` entry waits on the promotion (`STORAGE_DESIGN.md` §7.3.5), then is served by `cmd_get_from_dram`, which records a hit and touches the score. Only the GET that started the promotion counts as a miss. A newly promoted object starts at `LFU_INIT_VAL` and is touched once by each GET that waited on it.
 3. The free callback (`lo_free`) still calls `remove_object`, so anything that deletes a key also drops its cached copy.
 
 ### 4.7 Observability

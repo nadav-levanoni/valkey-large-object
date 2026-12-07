@@ -193,8 +193,8 @@ Tiered mode with 32GB DRAM allocates 512 × 64MB segments on startup (~5 seconds
 ### 1GB staging limit
 `IORING_REGISTER_BUFFERS` has a kernel hard limit of 1GB per buffer. For 50MB objects, effective clients are auto-reduced to fit within the usable staging cap.
 
-### Request coalescing (TODO)
-In Tiered mode, concurrent GETs for the same key during NVMe→DRAM promotion each do a separate NVMe read (the Filling state falls through to NVMe fallback). This causes `disk_reads >> num_keys`. With coalescing, subsequent GETs would wait for the in-progress promotion instead of reading again.
+### Request coalescing
+In Tiered mode, concurrent GETs for the same key during NVMe→DRAM promotion do not read NVMe again: they wait for the in-progress promotion and are served from DRAM. INFO `largeobj_coalesced_reads` counts them.
 
 ## Example Output
 
