@@ -512,7 +512,7 @@ else is policy built on this primitive; none of it can cause a use-after-close.*
   `Arc<ObjectFd>`. The fd closes once the last in-flight-read clone is also dropped.
 
 **Cap and eviction (LFU):** when an insert would exceed `max-cached-fds`, the pool
-samples up to `reclaim-sample-size` entries and drops the lowest decayed LFU score
+samples up to `victim-sample-size` entries and drops the lowest decayed LFU score
 (`reclaim_one`, the same `AccessStats` the DRAMPool cache uses). Eviction is just a
 map removal and does **not** check `Arc::strong_count`: a reader still holding a
 reclaimed fd keeps it open through its own clone, and `OwnedFd` closes it when that
@@ -604,7 +604,7 @@ Object "key123" (10GB):
 
 The server decides chunk size — the client never specifies or sees it.
 
-**Server config:** `chunk-size` (e.g., 8MB). This determines the allocation unit for all I/O operations.
+**Server config:** `chunk-size` (default 1MiB). This determines the allocation unit for all I/O operations.
 
 **BLOB.TCP_SET / BLOB.RDMA_SET translation:**
 ```
@@ -830,7 +830,7 @@ but notifies no one today.
 **X = batch size = pipeline depth.** Each batch keeps up to X chunks in flight and drains completely before its buffers are reused.
 
 Decision logic on NVMePool alloc:
-- Got X buffers → full pipeline speed (8 concurrent SQEs per batch)
+- Got X buffers → full pipeline speed (X concurrent SQEs per batch; `max-buffers-per-op`, default 64)
 - Got ≥ Y but < X → proceed at reduced batch size (degrades gracefully)
 - Got < Y → reject with `ERR disk staging buffer pool exhausted; retry later`
 
@@ -1150,8 +1150,8 @@ marks it registered, its I/O goes non-fixed (plain Read/Write).
 `RECLAIM_LIST`, under the list lock (§9.3). From then on BLOB.TCP_GET / BLOB.RDMA_GET,
 BLOB.INFO and COPY treat those keys as missing (`LoValue::reclaim_in_progress`).
 `reclaim::delete_reclaimed_keys` runs every tick while the list is non-empty, re-arming
-the cron at `reclaim-poll-ms` instead of `scaling-poll-ms`. Each tick spends at most
-`reclaim-scan-budget-us` of main-thread time: it scans the keyspace with `VM_Scan`,
+the cron at `reaper-poll-ms` instead of `scaling-poll-ms`. Each tick spends at most
+`reaper-scan-budget-us` of main-thread time: it scans the keyspace with `VM_Scan`,
 resuming its db and cursor across ticks, and UNLINKs every key whose oid is listed, from
 inside the scan callback (VM_Scan allows deleting the current key). An oid leaves the list
 when its key is deleted, by the cron or any other path (`lo_free` → `remove_object`).
@@ -1533,33 +1533,33 @@ this section owns the semantics.
 |---|---|---|---|---|---|
 | `operating-mode` | `Dram` | — | — | Immutable | `Dram` (DRAMPool is the store) vs `Tiered` (NVMe is the store, DRAMPool is a cache) |
 | `segment-size` | `1GiB` | `1MB` | `1GiB` | Immutable | Uniform segment size for both pools. DRAMPool growth unit |
-| `disk-staging-size` | `1GiB` | `1MB` | `1GiB` | Immutable | NVMePool staging capacity, split into `ceil(disk-staging-size / segment-size)` segments of `segment-size`. Sized for max concurrent I/O, not object capacity |
+| `disk-staging-size` | `1GiB` | `1MB` | i64::MAX | Immutable | NVMePool staging capacity, split into `ceil(disk-staging-size / segment-size)` segments of `segment-size`. Sized for max concurrent I/O, not object capacity |
 | `disk-maxmemory` | `0` (unlimited) | `0` | i64::MAX | Live | NVMe **disk** ceiling; SET-admission bound in Tiered (enforcement: §9.3) |
 | `disk-dir` | `""` | — | — | Immutable | NVMe object directory (Tiered) |
 | `direct-io` | `yes` | — | — | Immutable | O_DIRECT on NVMe files (must be `no` on tmpfs) |
-| `max-promote-size` | `256MB` | `0` (disable) | `1TB` | Live | Promotion eligibility; objects above this never enter DRAMPool (detail: §7.5) |
+| `max-promote-size` | `256MB` | `0` (disable) | i64::MAX | Live | Promotion eligibility; objects above this never enter DRAMPool (detail: §7.5) |
 | `promote-min-hits` | `1` | `1` | `255` | Live | Admission-filter misses before a GET promotes an object |
 | `lfu-decay-minutes` | `1` | `0` (off) | `65535` | Live | LFU decay: minutes per one-point decrement |
-| `reclaim-sample-size` | `5` | `1` | `64` | Live | Objects sampled per cache-eviction round; the lowest LFU score is demoted |
+| `victim-sample-size` | `5` | `1` | `64` | Live | Objects sampled per cache-eviction round; the lowest LFU score is demoted |
 | `max-cached-fds` | `16384` | `0` (no cache) | `1048576` | Live | FdPool cap on cached read fds, clamped to what the fd limit allows (`fd-reserve` sets what happens when it does not fit; see `OBJECT_FD_PLACEMENT_DESIGN.md`) |
 | `max-object-size` | `512MB` | `1` | i64::MAX | Live | Global per-object cap; SET rejected above it (detail: §4.6, §7.7) |
 | `chunk-size` | `1MB` | `4096` | `256MB` | Immutable | I/O chunk / allocation unit; must be a multiple of 4096 (detail: §7.2) |
 | `max-buffers-per-op` / `min-buffers-per-op` | 64 / 2 | 2 / 1 | 1024 / 1024 | Live | Streaming pipeline depth (detail: §7.3.6) |
 | `worker-threads` | `8` | `1` | `32` | Immutable | tokio worker threads |
-| `scaling-poll-ms` | `5000` | `1000` | `60000` | Live | Scaling cron interval: how often it checks utilization and memory pressure |
+| `scaling-poll-ms` | `2500` | `1000` | `60000` | Live | Scaling cron interval: how often it checks utilization and memory pressure |
 | `scaling-expand-watermark` | `80` | `50` | `95` | Live | Pool utilization % above which the cron adds a segment in the background |
 | `scaling-shrink-watermark` | `90` | `50` | `95` | Live | Server `used_memory / maxmemory` % above which the cron shrinks a segment; also the ceiling expand may not cross |
 | `max-rdma-registered-bytes` | `380GB` | `0` (no limit) | i64::MAX | Live | With a fabric up, EFA-registered segment bytes (DRAM pool + staging) expand may not cross |
-| `reclaim-poll-ms` | `100` | `10` | `60000` | Live | Cron interval while the reclaim list is non-empty (evicted-key cleanup); `scaling-poll-ms` resumes once it is empty |
-| `reclaim-scan-budget-us` | `1000` | `100` | `100000` | Live | Main-thread time per cron tick spent scanning for and deleting reclaimed keys |
+| `reaper-poll-ms` | `25` | `10` | `60000` | Live | Cron interval while the reclaim list is non-empty (evicted-key cleanup); `scaling-poll-ms` resumes once it is empty |
+| `reaper-scan-budget-us` | `2000` | `100` | `100000` | Live | Main-thread time per cron tick spent scanning for and deleting reclaimed keys |
 | `smartlog-poll-secs` | `60` | `0` (off) | `86400` | Immutable | NVMe SMART poll interval (Tiered) |
-| `fabric-provider` | `Emulated` | — | — | Immutable | libfabric provider: `Emulated` (tcp provider) or `EfaDirect` (EFA hardware) |
+| `fabric-provider` | `EfaDirect` | — | — | Immutable | libfabric provider: `Emulated` (tcp provider) or `EfaDirect` (EFA hardware) |
 | `fabric-interfaces` | `""` (all) | — | — | Immutable | Comma-separated fabric domains to open a service on |
 | `fabric-max-in-flight` | `256` (`0` = provider default) | `0` | `65536` | Immutable | Transfers each fabric service keeps in flight |
 | `fabric-crc-pool-threads` | `2` | `1` | `1024` | Immutable | Threads hashing checksummed transfers off the fabric workers |
 
-**Segment size is capped at 1 GiB** for both `segment-size` and
-`disk-staging-size`. This is the `IORING_REGISTER_BUFFERS` per-buffer limit (§2):
+**Segment size is capped at 1 GiB** for both pools: `segment-size` also sizes each
+`disk-staging-size` segment. This is the `IORING_REGISTER_BUFFERS` per-buffer limit (§2):
 NVMe staging is always io_uring-registered, and DRAMPool is io_uring-registered in
 Tiered mode (for promotion ReadFixed). Larger capacity comes from *more* segments,
 never bigger ones. (EFA `fi_mr_reg` itself has no such cap — a Dram-mode segment is

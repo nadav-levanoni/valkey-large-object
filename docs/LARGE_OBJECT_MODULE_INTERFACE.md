@@ -155,11 +155,11 @@ async fn efa_write_to_client(session: Arc<Session>, buf_ptr: usize, len, rkey, r
 | Config | Default | Description |
 |--------|---------|-------------|
 | `operating-mode` | Dram | Enum: `Dram` or `Tiered` |
-| `segment-size` | 64mb | Size of each DRAMPool segment |
+| `segment-size` | 1gb | Size of each DRAMPool and NVMePool staging segment |
 | `disk-dir` | (required if Tiered) | Dedicated, module-owned directory for .dat files. Wiped wholesale on startup and teardown, so it must NOT be shared with other files. |
 | `disk-dir-shards` | 1024 | Subdirectories of `disk-dir` that object files are spread over, by OID. Immutable. |
-| `disk-maxmemory` | 10gb | Max disk usage |
-| `disk-staging-size` | 64mb | Single NVMe staging segment (DRAM) |
+| `disk-maxmemory` | 0 (unlimited) | Max disk usage |
+| `disk-staging-size` | 1gb | Total NVMe staging capacity (DRAM), split into `segment-size` segments |
 | `max-promote-size` | 256mb | Max object size for DRAMPool promotion. 0 = disable. |
 | `worker-threads` | 8 | Tokio runtime thread count |
 | `direct-io` | yes | O_DIRECT for NVMe files |

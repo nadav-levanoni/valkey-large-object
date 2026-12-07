@@ -181,7 +181,7 @@ lazy_static::lazy_static! {
     pub static ref CFG_DISK_STAGING_SIZE: AtomicI64 = AtomicI64::new(DEFAULT_DISK_STAGING_SIZE);
 
     /// Uniform segment size for all pools (DRAMPool and NVMePool).
-    /// Growth unit for DRAMPool; NVMe segment count = disk-staging-size / segment-size.
+    /// Growth unit for DRAMPool; NVMe segment count = ceil(disk-staging-size / segment-size).
     /// Default: 1 GiB. Immutable after load.
     pub static ref CFG_SEGMENT_SIZE: AtomicI64 = AtomicI64::new(DEFAULT_SEGMENT_SIZE);
 
@@ -222,7 +222,7 @@ lazy_static::lazy_static! {
     pub static ref CFG_LFU_DECAY_MINUTES: AtomicI64 = AtomicI64::new(DEFAULT_LFU_DECAY_MINUTES);
 
     /// How many misses an object must accumulate in the admission filter before a GET
-    /// promotes it into DRAMPool. Default: 2.
+    /// promotes it into DRAMPool. Default: 1.
     pub static ref CFG_PROMOTE_MIN_HITS: AtomicI64 = AtomicI64::new(DEFAULT_PROMOTE_MIN_HITS);
 
     /// Entries sampled per victim search; the lowest LFU score goes.
@@ -233,12 +233,14 @@ lazy_static::lazy_static! {
     /// module range; a larger value is clamped with a warning.
     pub static ref CFG_MAX_CACHED_FDS: AtomicI64 = AtomicI64::new(DEFAULT_MAX_CACHED_FDS);
 
-    /// Proactive expand watermark (0.0–1.0). When DRAMPool utilization exceeds this
-    /// ratio, a new segment is added ahead of time. Default: 0.80 (80%).
+    /// Proactive expand watermark, a percent (50–95); `scaling_expand_watermark()`
+    /// returns it as a fraction. When DRAMPool utilization exceeds it, a new segment
+    /// is added ahead of time. Default: 80.
     pub static ref CFG_SCALING_EXPAND_WATERMARK: AtomicI64 = AtomicI64::new(DEFAULT_SCALING_EXPAND_WATERMARK);
 
-    /// Shrink watermark (0.0–1.0). When used_memory/maxmemory exceeds this ratio,
-    /// the scaling cron evicts the least-used DRAM segment. Default: 0.90 (90%).
+    /// Shrink watermark, a percent (50–95); `scaling_shrink_watermark()` returns it
+    /// as a fraction. When used_memory/maxmemory exceeds it, the scaling cron evicts
+    /// the least-used DRAM segment. Default: 90.
     pub static ref CFG_SCALING_SHRINK_WATERMARK: AtomicI64 = AtomicI64::new(DEFAULT_SCALING_SHRINK_WATERMARK);
 
     /// Bench mode: BLOB.TCP_GET path replies with size integer instead of bulk value bytes.
@@ -247,8 +249,9 @@ lazy_static::lazy_static! {
 
     /// Direct I/O mode: when enabled, file opens use O_DIRECT to bypass the kernel page cache.
     ///
-    /// WHY: Large objects (4KB-50MB) would thrash the page cache if buffered. O_DIRECT ensures
-    /// NVMe reads/writes go straight to/from our pre-aligned pool buffers without kernel copies.
+    /// WHY: Large objects (up to `max-object-size`, default 512 MiB) would thrash the page
+    /// cache if buffered. O_DIRECT ensures NVMe reads/writes go straight to/from our
+    /// pre-aligned pool buffers without kernel copies.
     ///
     /// WHEN TO DISABLE: Set to "no" when O_DIRECT writes fail with EINVAL on the target
     /// environment. Known case: ASAN builds where the sanitizer's allocator interacts
@@ -283,7 +286,7 @@ lazy_static::lazy_static! {
     /// Transfers each fabric service keeps in flight. Default: 256. 0 = the crate's provider-derived default.
     pub static ref CFG_FABRIC_MAX_IN_FLIGHT: AtomicI64 = AtomicI64::new(DEFAULT_FABRIC_MAX_IN_FLIGHT);
 
-    /// Threads hashing checksummed transfers off the fabric workers. Default: one.
+    /// Threads hashing checksummed transfers off the fabric workers. Default: 2.
     pub static ref CFG_FABRIC_CRC_POOL_THREADS: AtomicI64 = AtomicI64::new(DEFAULT_FABRIC_CRC_POOL_THREADS);
 
     /// Cap on segment bytes EFA-registered (DRAM pool + staging), kept under the EFA
