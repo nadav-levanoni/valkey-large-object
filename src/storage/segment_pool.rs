@@ -371,9 +371,7 @@ impl SegmentPool {
             buffers.push(buf);
         }
         if buffers.len() < min_required {
-            for buf in &buffers {
-                self.free(buf);
-            }
+            self.free_n(&buffers);
             return None;
         }
         Some(buffers)
@@ -448,14 +446,15 @@ impl SegmentPool {
         self.free_n(std::slice::from_ref(buf));
     }
 
-    /// Free multiple buffers back to the pool.
+    /// Free multiple buffers back to the pool. Takes the state read lock and
+    /// wakes waiters once for the whole batch, not once per buffer.
     pub fn free_n(&self, buffers: &[SegmentBuffer]) {
+        let st = self.state.read().expect("state lock unavailable");
         for buf in buffers {
             let seg_idx = buf.segment_idx as usize;
             // No align_up needed — buf.len is already the aligned size talc allocated.
             let layout = Layout::from_size_align(buf.len as usize, super::IO_ALIGN)
                 .expect("SegmentBuffer layout");
-            let st = self.state.read().expect("state lock unavailable");
             let seg = st.slots[seg_idx]
                 .as_ref()
                 .expect("segment slot empty for an allocated buffer — invariant broken");
@@ -473,6 +472,7 @@ impl SegmentPool {
             }
             seg.dec_ref();
         }
+        drop(st);
         self.space_available.notify_waiters();
     }
 
@@ -841,6 +841,24 @@ mod tests {
         assert!(pool.alloc_exact_in(5, 4096).is_none());
         pool.free_n(&a);
         pool.free_n(&b);
+    }
+
+    #[test]
+    fn test_free_n_frees_a_batch_across_segments() {
+        crate::CFG_CHUNK_SIZE.store(4096, std::sync::atomic::Ordering::Relaxed);
+        let pool = SegmentPool::new(2, 65536, super::super::uring::PoolType::Dram);
+        let mut bufs = pool.alloc_exact_in(0, 4096 * 3).unwrap();
+        bufs.extend(pool.alloc_exact_in(1, 4096 * 2).unwrap());
+        pool.free_n(&bufs);
+        let st = pool.state.read().unwrap();
+        for seg in st.slots.iter().flatten() {
+            assert_eq!(seg.refcount.load(std::sync::atomic::Ordering::Acquire), 0);
+            assert_eq!(
+                seg.allocated_bytes
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+        }
     }
 
     #[test]
