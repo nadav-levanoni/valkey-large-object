@@ -68,7 +68,8 @@ impl Segment {
     /// `iovec_index` is set to 0 initially; the owning pool assigns the real
     /// pool-local index after creation (`SegmentPool::new` / `expand`).
     pub fn new(size: usize) -> Self {
-        let layout = Layout::from_size_align(size, 4096).expect("invalid segment layout");
+        let layout =
+            Layout::from_size_align(size, super::IO_ALIGN).expect("invalid segment layout");
         let base = unsafe { std::alloc::alloc_zeroed(layout) };
         assert!(!base.is_null(), "segment allocation failed (out of memory)");
 
@@ -156,7 +157,7 @@ impl Drop for Segment {
         // No io_uring deregistration: on 5.10 the only removal is the whole-table
         // rebuild. Safe at refcount == 0 — no in-flight fixed op references it.
         // talc's metadata lives inside this memory, so nothing to drop before dealloc.
-        let layout = Layout::from_size_align(self.size, 4096).expect("Segment layout");
+        let layout = Layout::from_size_align(self.size, super::IO_ALIGN).expect("Segment layout");
         unsafe { std::alloc::dealloc(self.base, layout) };
     }
 }

@@ -251,6 +251,15 @@ pub fn submit_rebuild(pool: PoolType) {
 
 // ─── UringEngine ─────────────────────────────────────────────────────────────
 
+/// Submission queue entries per ring.
+const RING_ENTRIES: u32 = 256;
+/// Requests that can wait in a ring's channel before a submit blocks.
+const REQUEST_CHANNEL_CAPACITY: usize = 4096;
+/// Most requests the poller turns into SQEs per loop.
+const MAX_SQES_PER_BATCH: usize = 64;
+/// Tries of `submit_and_wait` when a signal interrupts it (EINTR).
+const SUBMIT_EINTR_ATTEMPTS: usize = 3;
+
 pub struct UringEngine {
     tx: Sender<IoRequest>,
     shutdown: Arc<AtomicBool>,
@@ -272,14 +281,14 @@ impl UringEngine {
     /// CQ poller. Err if the kernel lacks io_uring or registration fails.
     pub fn new(pool: PoolType, iovecs: Vec<libc::iovec>) -> Result<Self, String> {
         // Create ring on main thread — fail gracefully instead of panicking.
-        let ring =
-            io_uring::IoUring::new(256).map_err(|e| format!("io_uring init failed: {}", e))?;
+        let ring = io_uring::IoUring::new(RING_ENTRIES)
+            .map_err(|e| format!("io_uring init failed: {}", e))?;
         // Register buffers on main thread.
         if !iovecs.is_empty() {
             unsafe { ring.submitter().register_buffers(&iovecs) }
                 .map_err(|e| format!("IORING_REGISTER_BUFFERS failed: {}", e))?;
         }
-        let (tx, rx) = bounded::<IoRequest>(4096);
+        let (tx, rx) = bounded::<IoRequest>(REQUEST_CHANNEL_CAPACITY);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = shutdown.clone();
         // Pass the fully initialized ring to the poller thread.
@@ -362,7 +371,7 @@ impl UringEngine {
             // whose buffers the kernel may still be accessing.
             let batch_start_token = next_token;
             let mut batch = 0;
-            while batch < 64 {
+            while batch < MAX_SQES_PER_BATCH {
                 // If nothing is pending and this is the first iteration, block until
                 // a request arrives. Zero CPU when idle, instant wakeup on work.
                 // Once we have at least one pending op or one batched SQE, use try_recv
@@ -507,9 +516,9 @@ impl UringEngine {
                 }
                 batch += 1;
             }
-            // Phase 2: Submit + wait. Retry on EINTR (max 3 attempts).
+            // Phase 2: Submit + wait. Retry on EINTR (`SUBMIT_EINTR_ATTEMPTS` tries).
             if !pending.is_empty() {
-                for _ in 0..3 {
+                for _ in 0..SUBMIT_EINTR_ATTEMPTS {
                     match ring.submit_and_wait(1) {
                         Ok(_) => break,
                         // Signal interrupted — normal, retry immediately.
