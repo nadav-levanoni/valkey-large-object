@@ -150,13 +150,11 @@ impl Source<'_> {
                 let rx = uring::submit_read(
                     pool.pool_id(),
                     fd.expect("NvmeRead requires an fd"),
-                    uring::UringOp {
-                        iovec_index: pool.iovec(buf),
-                        buf_ptr: pool.ptr(buf),
-                        file_offset: chunk.index as u64 * chunk_size as u64,
-                        len: chunk.user_data_len as u64,
-                        use_fixed: pool.is_io_uring_registered(buf),
-                    },
+                    pool.uring_op(
+                        buf,
+                        chunk.index as u64 * chunk_size as u64,
+                        chunk.user_data_len as u64,
+                    ),
                 );
                 match rx.await {
                     Ok(Ok(_)) => Ok(None),
@@ -293,13 +291,11 @@ impl Target<'_> {
                 let rx = uring::submit_write(
                     uring::PoolType::Nvme,
                     fd.expect("NvmeWrite requires an fd"),
-                    uring::UringOp {
-                        iovec_index: pool.iovec_index_for_buf(buf),
-                        buf_ptr: pool.buffer_ptr(buf),
-                        file_offset: chunk.index as u64 * chunk_size as u64,
-                        len: chunk.user_data_len as u64,
-                        use_fixed: pool.is_buf_io_uring_registered(buf),
-                    },
+                    pool.uring_op(
+                        buf,
+                        chunk.index as u64 * chunk_size as u64,
+                        chunk.user_data_len as u64,
+                    ),
                 );
                 match rx.await {
                     Ok(Ok(())) => Ok(()),
@@ -331,20 +327,13 @@ impl Pool {
             Pool::Dram(p) => p.buffer_ptr(b),
         }
     }
-    pub(crate) fn iovec(&self, b: &SegmentBuffer) -> u16 {
+    /// The io_uring op for `len` bytes of `b` at `file_offset`. Fixed when the
+    /// buffer's segment is in the kernel io_uring buffer table: startup segments
+    /// are; a segment added by expand() is not until the pool's poller rebuilds it.
+    pub(crate) fn uring_op(&self, b: &SegmentBuffer, file_offset: u64, len: u64) -> uring::UringOp {
         match self {
-            Pool::Nvme(p) => p.iovec_index_for_buf(b),
-            Pool::Dram(p) => p.iovec_index_for_buf(b),
-        }
-    }
-    /// Whether the buffer's segment is registered in the kernel io_uring buffer
-    /// table — drives the per-op fixed vs non-fixed path. Startup segments are
-    /// registered; a segment added by expand() is not until the pool's poller
-    /// rebuilds the table.
-    pub(crate) fn is_io_uring_registered(&self, b: &SegmentBuffer) -> bool {
-        match self {
-            Pool::Nvme(p) => p.is_buf_io_uring_registered(b),
-            Pool::Dram(p) => p.is_buf_io_uring_registered(b),
+            Pool::Nvme(p) => p.uring_op(b, file_offset, len),
+            Pool::Dram(p) => p.uring_op(b, file_offset, len),
         }
     }
     /// Which pool's io_uring ring backs these buffers — routes each op to the

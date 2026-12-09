@@ -42,6 +42,7 @@ use allocator_api2::alloc::Allocator;
 use super::cache_policy::RECLAIM_MAX_SEGMENTS;
 use super::context::SegmentBuffer;
 use super::segment::Segment;
+use super::uring::UringOp;
 
 /// Mutable segment state: the slot vector.
 struct SegmentState {
@@ -630,27 +631,25 @@ impl SegmentPool {
             .wrapping_add(buf.offset as usize)
     }
 
-    /// Return the io_uring iovec_index for the segment owning `buf`.
-    pub fn iovec_index_for_buf(&self, buf: &SegmentBuffer) -> u16 {
+    /// The io_uring op for `len` bytes of `buf` at `file_offset`, from one read of
+    /// the segment state: the buffer's pointer, its segment's iovec_index, and
+    /// whether that segment is registered in the io_uring kernel buffer table
+    /// (NOT EFA — that is tracked separately in the fabric layer). Registered
+    /// picks ReadFixed/WriteFixed; an expanded segment not yet kernel-registered
+    /// gets plain Read/Write, so its I/O never issues a fixed op against an
+    /// unregistered iovec_index (which would EFAULT).
+    pub fn uring_op(&self, buf: &SegmentBuffer, file_offset: u64, len: u64) -> UringOp {
         let st = self.state.read().expect("state lock unavailable");
-        st.slots[buf.segment_idx as usize]
+        let seg = st.slots[buf.segment_idx as usize]
             .as_ref()
-            .expect("segment slot empty for an allocated buffer")
-            .iovec_index
-    }
-
-    /// Whether the segment owning `buf` is registered in the io_uring kernel
-    /// buffer table (NOT EFA — that is tracked separately in the fabric layer).
-    /// Callers use this to pick ReadFixed/WriteFixed (true) vs
-    /// plain Read/Write (false). An expanded segment not yet kernel-registered
-    /// returns false so its I/O never issues a fixed op against an unregistered
-    /// iovec_index (which would EFAULT).
-    pub fn is_buf_io_uring_registered(&self, buf: &SegmentBuffer) -> bool {
-        let st = self.state.read().expect("state lock unavailable");
-        st.slots[buf.segment_idx as usize]
-            .as_ref()
-            .expect("segment slot empty for an allocated buffer")
-            .is_io_uring_registered()
+            .expect("segment slot empty for an allocated buffer");
+        UringOp {
+            iovec_index: seg.iovec_index,
+            buf_ptr: seg.base.wrapping_add(buf.offset as usize),
+            file_offset,
+            len,
+            use_fixed: seg.is_io_uring_registered(),
+        }
     }
 
     /// Mark every segment as io_uring-registered. Called once at
@@ -1264,5 +1263,19 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "waiter never resumed");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn uring_op_names_the_buffer_and_its_segment() {
+        let pool = SegmentPool::new(2, 65536, super::super::uring::PoolType::Dram);
+        let a = pool.alloc_exact_in(1, 4096).unwrap();
+        let op = pool.uring_op(&a[0], 8192, 100);
+        assert_eq!(op.buf_ptr, pool.buffer_ptr(&a[0]));
+        assert_eq!((op.iovec_index, op.file_offset, op.len), (1, 8192, 100));
+        // Not in the kernel table until registered: plain Read/Write.
+        assert!(!op.use_fixed);
+        pool.mark_all_registered();
+        assert!(pool.uring_op(&a[0], 0, 1).use_fixed);
+        pool.free_n(&a);
     }
 }

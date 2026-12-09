@@ -7,6 +7,7 @@
 
 use super::context::SegmentBuffer;
 use super::segment_pool::SegmentPool;
+use super::uring::UringOp;
 
 pub struct NVMePool {
     pool: SegmentPool,
@@ -40,14 +41,9 @@ impl NVMePool {
         self.pool.buffer_ptr(buf)
     }
 
-    pub fn iovec_index_for_buf(&self, buf: &SegmentBuffer) -> u16 {
-        self.pool.iovec_index_for_buf(buf)
-    }
-
-    /// Whether the segment owning `buf` is registered in the io_uring kernel
-    /// buffer table (picks fixed vs non-fixed I/O). See SegmentPool.
-    pub fn is_buf_io_uring_registered(&self, buf: &SegmentBuffer) -> bool {
-        self.pool.is_buf_io_uring_registered(buf)
+    /// The io_uring op for `len` bytes of `buf` at `file_offset`. See SegmentPool.
+    pub fn uring_op(&self, buf: &SegmentBuffer, file_offset: u64, len: u64) -> UringOp {
+        self.pool.uring_op(buf, file_offset, len)
     }
 
     /// Mark all current segments io_uring-registered (startup, post-register).
