@@ -401,7 +401,7 @@ class TestLargeObjTieredPromotion(ValkeyLargeObjTestCaseBase):
 class TestTieredDeleteDuringSet(ValkeyLargeObjTestCaseBase):
     """Deterministic delete-during-SET race via the test-pause hook.
 
-    The hook is set at module load (immutable), so every SET pauses for 2s after
+    The hook is set at module load, so every SET pauses for 2s after
     writing chunks but before commit. This class runs in its own server instance."""
 
     def get_module_args(self, data_dir, direct_io):
@@ -532,7 +532,7 @@ class TestTieredDeleteDuringSet(ValkeyLargeObjTestCaseBase):
 
 class TestTieredCoalescing(ValkeyLargeObjTestCaseBase):
     """Deterministic coalescing test with test-pause-during-promotion-ms set at
-    load time (immutable config). The 2s pause ensures concurrent GETs register
+    load time. The 2s pause ensures concurrent GETs register
     as coalesced waiters on the Filling ObjectContext."""
 
     def get_module_args(self, data_dir, direct_io):

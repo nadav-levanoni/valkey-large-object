@@ -972,22 +972,21 @@ class TestTieredEviction(EvictionTests, TieredBudget):
         assert all(os.path.exists(os.path.join(self.data_dir, name)) for name in strays)
         self.settle(client, self.PER_BUDGET)
 
-    # Disabled: test-pause-before-finalize-set-ms is immutable, so paused_set cannot toggle it.
-    # @pytest.mark.parametrize('overwrite', [False, True])
-    # def test_a_set_in_flight_is_not_evicted(self, overwrite):
-    #     """A SET's file exists before its key does, and the SET keeps the object it overwrites in the
-    #     unevictable list too. Writes that need room while it is paused before its commit must pass
-    #     over both. The overwritten object is first in line."""
-    #     client = self.new_client()
-    #     payloads = set_objects(client, 'obj_', self.PER_BUDGET, self.OBJ)
-    #     key = self.first_in_line(payloads) if overwrite else 'slow'
-    #     with paused_set(self.server, client, key, position_pattern(self.OBJ, 'S')) as outcome:
-    #         set_objects(client, 'other_', 3 * self.PER_BUDGET, self.OBJ)
-    #         if overwrite:
-    #             assert client.execute_command('BLOB.TCP_GET', key) == payloads[key]
-    #     assert outcome.get('reply') == b'OK', outcome
-    #     assert client.execute_command('BLOB.TCP_GET', key) == position_pattern(self.OBJ, 'S')
-    #     self.settle(client, self.PER_BUDGET - (1 if overwrite else 0))
+    @pytest.mark.parametrize('overwrite', [False, True])
+    def test_a_set_in_flight_is_not_evicted(self, overwrite):
+        """A SET's file exists before its key does, and the SET keeps the object it overwrites in the
+        unevictable list too. Writes that need room while it is paused before its commit must pass
+        over both. The overwritten object is first in line."""
+        client = self.new_client()
+        payloads = set_objects(client, 'obj_', self.PER_BUDGET, self.OBJ)
+        key = self.first_in_line(payloads) if overwrite else 'slow'
+        with paused_set(self.server, client, key, position_pattern(self.OBJ, 'S')) as outcome:
+            set_objects(client, 'other_', 3 * self.PER_BUDGET, self.OBJ)
+            if overwrite:
+                assert client.execute_command('BLOB.TCP_GET', key) == payloads[key]
+        assert outcome.get('reply') == b'OK', outcome
+        assert client.execute_command('BLOB.TCP_GET', key) == position_pattern(self.OBJ, 'S')
+        self.settle(client, self.PER_BUDGET - (1 if overwrite else 0))
 
     def test_overlapping_writes_each_evict_only_for_themselves(self):
         """Each write credits its victims in the same update that reserves its own room, so none
