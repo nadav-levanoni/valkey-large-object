@@ -10,9 +10,10 @@
 use std::sync::Arc;
 
 use dma_libfabric_protocol::{decode_hex, encode_hex};
+use valkey_module::key::ValkeyKey;
 use valkey_module::{Context, ContextFlags, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
 
-use crate::data_type::{LoValue, LO_TYPE};
+use crate::data_type::{LoValue, ObjectId, LO_TYPE};
 use crate::engine::{self, DataSource, Transport};
 use crate::errors;
 use crate::storage::ClientEFAAddress;
@@ -38,6 +39,38 @@ fn check_may_block(ctx: &Context) -> Result<(), ValkeyError> {
         .intersects(ContextFlags::DENY_BLOCKING | ContextFlags::LUA)
     {
         return Err(ValkeyError::Str(errors::ERR_DENY_BLOCKING));
+    }
+    Ok(())
+}
+
+/// The object at `key` for a GET: `None` when the key is missing or its object
+/// is being reclaimed. WRONGTYPE for a key of another type.
+fn live_lo_value(key: &ValkeyKey) -> Result<Option<&LoValue>, ValkeyError> {
+    Ok(key
+        .get_value::<LoValue>(&LO_TYPE)
+        .map_err(|_| ValkeyError::WrongType)?
+        .filter(|v| !v.reclaim_in_progress()))
+}
+
+/// The id of the object a SET to `key` replaces, if any. Rejects a key of another
+/// type before any transfer, matching valkey-bloom.
+fn existing_oid(ctx: &Context, key: &ValkeyString) -> Result<Option<ObjectId>, ValkeyError> {
+    Ok(ctx
+        .open_key(key)
+        .get_value::<LoValue>(&LO_TYPE)
+        .map_err(|_| ValkeyError::WrongType)?
+        .map(|v| v.object_id))
+}
+
+/// Reject a zero-length object, or one over the configured max object size. The
+/// config constraint enforces max-object-size <= segment-size, so this also
+/// covers objects that would not fit in a single segment.
+fn check_object_len(obj_len: u64) -> Result<(), ValkeyError> {
+    if obj_len == 0 {
+        return Err(ValkeyError::Str(errors::ERR_ZERO_LENGTH_OBJECT));
+    }
+    if obj_len > crate::max_object_size() {
+        return Err(ValkeyError::Str(errors::ERR_MAX_OBJECT_SIZE_EXCEEDED));
     }
     Ok(())
 }
@@ -196,14 +229,9 @@ pub fn lo_tcp_get(ctx: &Context, args: Vec<ValkeyString>) -> ValkeyResult {
     if args.len() != 2 {
         return Err(ValkeyError::WrongArity);
     }
-    // Lookup LoValue in keyspace.
     let key = ctx.open_key(&args[1]);
-    let lo_value: &LoValue = match key
-        .get_value::<LoValue>(&LO_TYPE)
-        .map_err(|_| ValkeyError::WrongType)?
-    {
-        Some(v) if !v.reclaim_in_progress() => v,
-        _ => return Ok(ValkeyValue::Null),
+    let Some(lo_value) = live_lo_value(&key)? else {
+        return Ok(ValkeyValue::Null);
     };
     let object_id = lo_value.object_id;
     let obj_len = lo_value.len;
@@ -228,14 +256,9 @@ pub fn lo_rdma_get(ctx: &Context, args: Vec<ValkeyString>) -> ValkeyResult {
     if args.len() < 5 {
         return Err(ValkeyError::WrongArity);
     }
-    // Lookup LoValue in keyspace.
     let key = ctx.open_key(&args[1]);
-    let lo_value: &LoValue = match key
-        .get_value::<LoValue>(&LO_TYPE)
-        .map_err(|_| ValkeyError::WrongType)?
-    {
-        Some(v) if !v.reclaim_in_progress() => v,
-        _ => return Ok(ValkeyValue::Null),
+    let Some(lo_value) = live_lo_value(&key)? else {
+        return Ok(ValkeyValue::Null);
     };
     let object_id = lo_value.object_id;
     let obj_len = lo_value.len;
@@ -262,25 +285,10 @@ pub fn lo_tcp_set(ctx: &Context, args: Vec<ValkeyString>) -> ValkeyResult {
     if args.len() != 3 {
         return Err(ValkeyError::WrongArity);
     }
-    // Reject a key of another type before any transfer, matching valkey-bloom.
-    let old_oid = ctx
-        .open_key(&args[1])
-        .get_value::<LoValue>(&LO_TYPE)
-        .map_err(|_| ValkeyError::WrongType)?
-        .map(|v| v.object_id);
+    let old_oid = existing_oid(ctx, &args[1])?;
     // TCP path: data.len() IS the authoritative length. No user-provided len needed.
     let obj_len = args[2].as_slice().len() as u64;
-    // Reject zero-length values.
-    if obj_len == 0 {
-        return Err(ValkeyError::Str(errors::ERR_ZERO_LENGTH_OBJECT));
-    }
-    // Reject objects exceeding the configured max object size. The config
-    // constraint enforces max-object-size <= segment-size, so this also
-    // covers objects that would not fit in a single segment.
-    let max_obj_size = crate::max_object_size();
-    if obj_len > max_obj_size {
-        return Err(ValkeyError::Str(errors::ERR_MAX_OBJECT_SIZE_EXCEEDED));
-    }
+    check_object_len(obj_len)?;
     let data = args[2].as_slice();
     // Always async: the engine blocks the client and replies from a task.
     engine::execute_set_tcp(ctx, &args[1], obj_len, data, old_oid);
@@ -302,29 +310,14 @@ pub fn lo_rdma_set(ctx: &Context, args: Vec<ValkeyString>) -> ValkeyResult {
     if args.len() < 6 {
         return Err(ValkeyError::WrongArity);
     }
-    // Reject a key of another type before any transfer, matching valkey-bloom.
-    let old_oid = ctx
-        .open_key(&args[1])
-        .get_value::<LoValue>(&LO_TYPE)
-        .map_err(|_| ValkeyError::WrongType)?
-        .map(|v| v.object_id);
+    let old_oid = existing_oid(ctx, &args[1])?;
     // total_len is required — server needs to know how many bytes to fi_read
     // from the client.
     let obj_len: u64 = args[2]
         .to_string_lossy()
         .parse()
         .map_err(|_| ValkeyError::Str(errors::ERR_INVALID_LEN))?;
-    // Reject zero-length values.
-    if obj_len == 0 {
-        return Err(ValkeyError::Str(errors::ERR_ZERO_LENGTH_OBJECT));
-    }
-    // Reject objects exceeding the configured max object size. The config
-    // constraint enforces max-object-size <= segment-size, so this also
-    // covers objects that would not fit in a single segment.
-    let max_obj_size = crate::max_object_size();
-    if obj_len > max_obj_size {
-        return Err(ValkeyError::Str(errors::ERR_MAX_OBJECT_SIZE_EXCEEDED));
-    }
+    check_object_len(obj_len)?;
     // Optional CRC token: "CRC <u32>" between total_len and the first address triple.
     let (client_crc, addr_start) = parse_optional_crc(&args, 3)?;
     let addrs = parse_efa_addresses(&args, addr_start, obj_len)?;
@@ -404,6 +397,17 @@ mod tests {
             Err(ValkeyError::WrongArity) => "WrongArity".to_string(),
             Err(other) => panic!("unexpected error variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn object_len_rejects_zero_and_over_max() {
+        let err = |len| match check_object_len(len) {
+            Err(ValkeyError::Str(message)) => message,
+            other => panic!("expected a rejection for {len}, got {other:?}"),
+        };
+        assert_eq!(err(0), errors::ERR_ZERO_LENGTH_OBJECT);
+        // max-object-size is an i64 config, so u64::MAX is always over it.
+        assert_eq!(err(u64::MAX), errors::ERR_MAX_OBJECT_SIZE_EXCEEDED);
     }
 
     #[test]
