@@ -29,10 +29,6 @@ impl Session {
         }
     }
 
-    pub fn rdma_address(&self) -> &[u8] {
-        &self.rdma_address
-    }
-
     /// DMA write: push `len` bytes at `buf_ptr` into client memory at (rkey, remote_addr).
     /// Resolves to the transfer's outcome. The caller holds the owning SegmentBuffer or
     /// StreamingContext alive until then, since the worker reads the buffer across the await.

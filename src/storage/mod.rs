@@ -96,16 +96,12 @@ pub(crate) fn chunk_user_data_len(
 #[derive(Debug)]
 pub enum StorageError {
     IoError { code: i32 },
-    PoolExhausted,
-    ObjectTooLarge,
 }
 
 impl std::fmt::Display for StorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::IoError { code } => write!(f, "I/O error (code {})", code),
-            Self::PoolExhausted => write!(f, "buffer pool exhausted"),
-            Self::ObjectTooLarge => write!(f, "object exceeds max size"),
         }
     }
 }

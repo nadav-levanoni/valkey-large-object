@@ -60,13 +60,6 @@ impl NVMePool {
         self.pool.startup_iovecs()
     }
 
-    /// See `SegmentPool::rebuild_dense_iovecs`. The NVMe pool never expands or
-    /// shrinks, so its ring never actually rebuilds; provided only so the poller's
-    /// pool-generic rebuild path is total.
-    pub fn rebuild_dense_iovecs(&self) -> Vec<libc::iovec> {
-        self.pool.rebuild_dense_iovecs()
-    }
-
     /// See `SegmentPool::io_uring_registered_count`.
     pub fn io_uring_registered_count(&self) -> usize {
         self.pool.io_uring_registered_count()
