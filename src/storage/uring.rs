@@ -310,6 +310,8 @@ impl UringEngine {
         let mut submit_error: Option<i32> = None;
         // When the pending rebuild was requested, for its log line.
         let mut rebuild_requested: Option<Instant> = None;
+        // Reused across iterations so reaping does not allocate on every loop.
+        let mut completed: Vec<(u64, i32)> = Vec::new();
         loop {
             // Exit when shutdown requested and all in-flight ops are drained.
             if shutdown.load(Ordering::Relaxed) && pending.is_empty() {
@@ -540,11 +542,8 @@ impl UringEngine {
                 break;
             }
             // Phase 3: Reap CQEs → send results on oneshot channels.
-            let mut completed = Vec::new();
-            for cqe in ring.completion() {
-                completed.push((cqe.user_data(), cqe.result()));
-            }
-            for (token, result) in completed {
+            completed.extend(ring.completion().map(|cqe| (cqe.user_data(), cqe.result())));
+            for (token, result) in completed.drain(..) {
                 if let Some(op) = pending.remove(&token) {
                     match op {
                         PendingOp::Read {
