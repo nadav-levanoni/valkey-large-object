@@ -66,7 +66,7 @@ impl FdPool {
         if let Some(fd) = self.lookup(object_id) {
             return Some(fd);
         }
-        self.get_or_open_with(object_id, dir, super::fd_placement::fd_cache_max_entries())
+        self.open_on_miss(object_id, dir, super::fd_placement::fd_cache_max_entries())
     }
 
     /// The cached fd for `object_id`, if any: shared read lock, touch the score, clone the handle.
@@ -82,18 +82,27 @@ impl FdPool {
 
     /// `get_or_open` with an explicit `max-cached-fds` cap, so
     /// parallel unit tests do not share the global config.
-    pub(crate) fn get_or_open_with(
+    #[cfg(test)]
+    fn get_or_open_with(
         &self,
         object_id: ObjectId,
         dir: &str,
         cap: usize,
     ) -> Option<Arc<ObjectFd>> {
+        if cap > 0 {
+            if let Some(fd) = self.lookup(object_id) {
+                return Some(fd);
+            }
+        }
+        self.open_on_miss(object_id, dir, cap)
+    }
+
+    /// The miss path of `get_or_open`: the caller's read-locked lookup found nothing, so
+    /// go straight to the write lock rather than probing the map again.
+    fn open_on_miss(&self, object_id: ObjectId, dir: &str, cap: usize) -> Option<Arc<ObjectFd>> {
         // max-cached-fds 0 caches nothing: the fd closes when the caller drops it.
         if cap == 0 {
             return open_read_fd(object_id, dir).map(Arc::new);
-        }
-        if let Some(fd) = self.lookup(object_id) {
-            return Some(fd);
         }
 
         // Slow path: serialize opens through the write lock.
