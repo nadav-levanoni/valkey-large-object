@@ -38,6 +38,7 @@ define_errors! {
     ERR_INVALID_INFO_FIELD => "ERR invalid information field",
     ERR_MODULE_DISABLED => "DISABLED largeobj module is disabled",
     ERR_DENY_BLOCKING => "ERR command not allowed in MULTI, scripts or module calls",
+    ERR_ZERO_LENGTH_OBJECT => "ERR object length must be > 0",
 
     // OOM — matches the standard Valkey OOM error prefix so clients can
     // distinguish memory exhaustion from other errors programmatically.
@@ -59,7 +60,6 @@ define_errors! {
     ERR_SET_VALUE => "ERR failed to set key",
 
     // Config Validation Errors
-    ERR_ZERO_LENGTH_OBJECT => "ERR object length must be > 0",
     ERR_NVME_GE_MAX_OBJ => "ERR largeobj.disk-maxmemory must be >= largeobj.max-object-size in Tiered mode",
     ERR_SEGMENT_GE_MAX_OBJ => "ERR largeobj.segment-size is insufficient for largeobj.max-object-size",
     ERR_SEGMENT_GE_PROMOTE => "ERR largeobj.segment-size is insufficient for largeobj.max-promote-size",

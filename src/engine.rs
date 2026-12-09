@@ -903,7 +903,10 @@ async fn cmd_set_tiered_run(
     let file_path = object_id.file_path(crate::storage::disk_dir());
     let fd = match storage::open_nvme_file_for_write(&file_path, disk_len) {
         Ok(fd) => fd,
-        Err(_e) => {
+        Err(e) => {
+            valkey_module::logging::log_warning(format!(
+                "largeobj: cannot open {file_path} for writing: {e}"
+            ));
             // The open may have created the file before failing (fd placement, fallocate).
             // ENOENT is fine; like COPY's cleanup, any other unlink error aborts the node.
             nvme::unlink(object_id);

@@ -220,7 +220,13 @@ fn open_read_fd(object_id: ObjectId, dir: &str) -> Option<ObjectFd> {
     if crate::direct_io() {
         opts.custom_flags(libc::O_DIRECT);
     }
-    open_object_file(&path, &opts).ok()
+    open_object_file(&path, &opts)
+        .map_err(|e| {
+            valkey_module::logging::log_warning(format!(
+                "largeobj: cannot open {path} for reading: {e}"
+            ))
+        })
+        .ok()
 }
 
 #[cfg(test)]

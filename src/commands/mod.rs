@@ -174,9 +174,12 @@ pub fn lo_rdma_hello(ctx: &Context, args: Vec<ValkeyString>) -> ValkeyResult {
     if session::lookup(client_id).is_some() {
         return Err(ValkeyError::Str(errors::ERR_RDMA_SESSION_EXISTS));
     }
-    fabric
-        .add_peer(client_id, &rdma_address)
-        .map_err(|_| ValkeyError::Str(errors::ERR_SESSION_CREATE))?;
+    fabric.add_peer(client_id, &rdma_address).map_err(|error| {
+        ctx.log_notice(&format!(
+            "largeobj: BLOB.RDMA_HELLO cannot add client {client_id} as a peer: {error}"
+        ));
+        ValkeyError::Str(errors::ERR_SESSION_CREATE)
+    })?;
     session::insert(client_id, Session::new(client_id, rdma_address));
 
     let reply: Vec<ValkeyValue> = fabric
@@ -487,6 +490,13 @@ mod tests {
             .collect();
         let refs: Vec<&str> = strs.iter().map(|s| s.as_str()).collect();
         assert_eq!(reject(&refs, 4096), errors::ERR_TOO_MANY_MEMORY_ADDRESSES);
+    }
+
+    #[test]
+    fn too_many_addresses_error_names_the_cap() {
+        // The cap is spelled out in the error string, so the two must not drift.
+        let cap = format!("(max {MAX_EFA_ADDRESSES})");
+        assert!(errors::ERR_TOO_MANY_MEMORY_ADDRESSES.contains(&cap));
     }
 
     #[test]
