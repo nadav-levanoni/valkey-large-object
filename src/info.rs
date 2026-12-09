@@ -156,7 +156,7 @@ fn fd_section(ctx: &InfoContext) -> ValkeyResult<()> {
         .field("fd_cache_entries", fds.len() as i64)?
         .field(
             "fd_cache_evictions",
-            fds.evictions.load(std::sync::atomic::Ordering::Relaxed) as i64,
+            fds.evictions.load(Ordering::Relaxed) as i64,
         )?
         .build_section()?
         .build_info()
@@ -216,16 +216,15 @@ fn dram_pool_section(ctx: &InfoContext) -> ValkeyResult<()> {
     section
         .field(
             "dram_scaling_expands",
-            dram.expand_count.load(std::sync::atomic::Ordering::Relaxed) as i64,
+            dram.expand_count.load(Ordering::Relaxed) as i64,
         )?
         .field(
             "dram_alloc_waits",
-            dram.alloc_wait_count
-                .load(std::sync::atomic::Ordering::Relaxed) as i64,
+            dram.alloc_wait_count.load(Ordering::Relaxed) as i64,
         )?
         .field(
             "dram_scaling_shrinks",
-            dram.shrink_count.load(std::sync::atomic::Ordering::Relaxed) as i64,
+            dram.shrink_count.load(Ordering::Relaxed) as i64,
         )?
         .field("dram_segment_size_bytes", seg_size as i64)?
         .field(

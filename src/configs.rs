@@ -936,7 +936,6 @@ mod tests {
             constraint_test_cases(segment, chunk, max_obj, max_buf, min_buf)
         {
             set_cfgs(&defaults);
-            set_mode(OperatingMode::Dram);
             set_mode(mode);
             set_cfgs(&overrides);
             let result = validate_all_constraints();

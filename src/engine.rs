@@ -455,7 +455,6 @@ fn cmd_get_tiered(
         obj_len,
         crc32c,
     };
-    let nvme_pool = storage::get_nvme_pool();
     let (chunk_iter, target) = cmd_get_transport_parts(transport, obj_len, batch_width);
     crate::runtime_handle().spawn(async move {
         // StreamingContext owns the NVMe buffers (freed on drop). ObjectFile pin and

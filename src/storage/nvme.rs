@@ -76,7 +76,6 @@ const XFS_GEOM_SUNIT: usize = 20;
 /// stripe unit if it is on a striped XFS, else one `IO_ALIGN` block) and the inode
 /// size it adds. Returns the unit.
 pub fn init_disk_geometry(dir: &str) -> Result<u64, String> {
-    use std::os::unix::io::AsRawFd;
     let dir_fd =
         std::fs::File::open(dir).map_err(|e| format!("cannot open disk-dir {dir}: {e}"))?;
     let fd = dir_fd.as_raw_fd();
@@ -378,15 +377,15 @@ impl FileHeader {
             key.len() <= KEY_HINT_MAX_LEN,
             "key hint longer than the cap"
         );
-        let mut page = Vec::with_capacity(FILE_HEADER_FIXED_LEN + key.len());
-        page.push(FILE_HEADER_VERSION);
-        page.extend_from_slice(&object_id.0.to_le_bytes());
-        page.extend_from_slice(&len.to_le_bytes());
-        page.extend_from_slice(&crc32c.to_le_bytes());
-        page.extend_from_slice(&hint.db.to_le_bytes());
-        page.push(key.len() as u8);
-        page.extend_from_slice(key);
-        page
+        let mut bytes = Vec::with_capacity(FILE_HEADER_FIXED_LEN + key.len());
+        bytes.push(FILE_HEADER_VERSION);
+        bytes.extend_from_slice(&object_id.0.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&crc32c.to_le_bytes());
+        bytes.extend_from_slice(&hint.db.to_le_bytes());
+        bytes.push(key.len() as u8);
+        bytes.extend_from_slice(key);
+        bytes
     }
 
     /// Deserialize, field by field in the order `to_bytes` writes them. Errs on a short

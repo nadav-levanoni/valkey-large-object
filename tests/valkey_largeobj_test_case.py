@@ -3,7 +3,6 @@ import os
 import errno
 import fcntl
 import functools
-import glob
 import sys
 import tempfile
 import pytest

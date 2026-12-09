@@ -1,5 +1,3 @@
-import subprocess
-import pytest
 import sys
 import os
 
