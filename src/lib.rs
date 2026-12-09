@@ -164,12 +164,18 @@ fn initialize(ctx: &Context, _args: &[ValkeyString]) -> Status {
     }
 
     // Step 0: Create tokio runtime as a local. Set in OnceLock only after all init succeeds.
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads())
         .thread_name("largeobj")
         .enable_all()
         .build()
-        .expect("failed to build tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            ctx.log_warning(&format!("largeobj: cannot start the tokio runtime: {e}"));
+            return Status::Err;
+        }
+    };
 
     // Step 1: open the fabric.
     let fabric = match transport::Fabric::start(&transport::config::configuration()) {

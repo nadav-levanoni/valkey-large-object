@@ -101,11 +101,14 @@ fn sessions() -> MutexGuard<'static, HashMap<u64, Arc<Session>>> {
     SESSIONS.lock().expect("SESSIONS lock unavailable")
 }
 
-/// Bind a fresh session to the client that ran BLOB.RDMA_HELLO, replacing on collision.
+/// Bind a fresh session to the client that ran BLOB.RDMA_HELLO. The caller has already
+/// refused a client that has one, on the main thread, so there is never one to replace.
 pub fn insert(client_id: u64, session: Session) {
-    if sessions().insert(client_id, Arc::new(session)).is_some() {
-        valkey_module::logging::log_debug(format!("replaced session for client_id: {client_id}"));
-    }
+    let previous = sessions().insert(client_id, Arc::new(session));
+    debug_assert!(
+        previous.is_none(),
+        "client {client_id} already has an RDMA session"
+    );
 }
 
 pub fn lookup(client_id: u64) -> Option<Arc<Session>> {
@@ -135,5 +138,22 @@ fn on_client_change(
                 fabric.remove_peer(ctx.get_client_id());
             }
         }
+    }
+}
+
+// `insert` checks with a debug_assert, so the check only exists in debug builds.
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_session_for_one_client_is_a_bug() {
+        // No real client has this id, so the shared store cannot collide with another test.
+        let client_id = u64::MAX;
+        insert(client_id, Session::new(client_id, vec![1]));
+        let second =
+            std::panic::catch_unwind(|| insert(client_id, Session::new(client_id, vec![2])));
+        sessions().remove(&client_id);
+        assert!(second.is_err(), "a second session for one client is a bug");
     }
 }
