@@ -612,6 +612,11 @@ impl DRAMPool {
         self.pool.notify_space_available();
     }
 
+    /// Whether a background expand is running.
+    pub fn is_expanding(&self) -> bool {
+        self.expanding.load(Ordering::Acquire)
+    }
+
     /// Grow the pool by one segment in the background and return at once, gated by the
     /// server-wide `maxmemory` (via `would_cross_memory_watermark`). When the server has no
     /// `maxmemory` configured (0), there is no ceiling and the pool grows on demand — the

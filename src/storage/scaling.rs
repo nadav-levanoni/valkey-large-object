@@ -44,8 +44,11 @@ pub fn scaling_cron(ctx: &Context) {
     // 3. Proactive expand: grow before the pool fills so promotions don't
     //    stall on segment creation + EFA registration on the hot path.
     let util = pool.utilization_ratio();
+    // Log only the expand this tick starts. One already running (from an earlier
+    // tick or a SET) can outlast many ticks, and each would log it again.
+    let already_expanding = pool.is_expanding();
     let expanding = util > expand_watermark && pool.grow_in_background();
-    if expanding {
+    if expanding && !already_expanding {
         ctx.log_notice(&format!(
             "largeobj: scaling — pool utilization {:.1}% > {:.0}%, adding one DRAM segment",
             util * 100.0,
