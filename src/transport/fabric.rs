@@ -131,11 +131,15 @@ impl Fabric {
 
     /// Insert the client's address into every service's address vector at BLOB.RDMA_HELLO, so its
     /// transfers post against a known peer and an unusable address fails the hello instead.
+    /// On failure, the services that did add it drop the entry again: a failed hello inserts no
+    /// session, so the disconnect handler never removes it.
     pub fn add_peer(&self, client_id: u64, address: &[u8]) -> Result<(), String> {
         for (index, service) in self.services.iter().enumerate() {
-            service
-                .add_peer(client_id, address)
-                .map_err(|error| format!("service {index}: {error}"))?;
+            if let Err(error) = service.add_peer(client_id, address) {
+                // A no-op on the services that never added it.
+                self.remove_peer(client_id);
+                return Err(format!("service {index}: {error}"));
+            }
         }
         Ok(())
     }
