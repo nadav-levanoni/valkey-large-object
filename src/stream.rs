@@ -738,7 +738,12 @@ pub(crate) async fn efa_transfer_addrs(
             }
         }
     }
-    let mut results: Vec<Option<u32>> = vec![None; addrs.len()];
+    // Per-address CRCs, kept for a read only: a write's caller ignores the checksum, so it
+    // allocates nothing here.
+    let mut results: Vec<Option<u32>> = match direction {
+        EfaDirection::Read => vec![None; addrs.len()],
+        EfaDirection::Write => Vec::new(),
+    };
     while let Some((idx, (outcome, _operand))) = indexed_futures.next().await {
         // Drained transfers count too: their bytes still moved.
         if outcome.is_ok() {
@@ -759,15 +764,14 @@ pub(crate) async fn efa_transfer_addrs(
                 continue;
             }
         };
-        results[idx] = match direction {
-            // SET path: transport must provide a checksum for CRC combination.
-            EfaDirection::Read => Some(
+        // SET path: transport must provide a checksum for CRC combination. The GET
+        // path needs none (already stored in FileHeader).
+        if direction == EfaDirection::Read {
+            results[idx] = Some(
                 done.checksum
                     .expect("EFA Read completion missing checksum — transport must provide CRC"),
-            ),
-            // GET path: checksum not needed (already stored in FileHeader).
-            EfaDirection::Write => Some(0),
-        };
+            );
+        }
     }
     // All in-flight RMAs have completed. If any failed, return the error now
     // that no DMA is outstanding and buffers are safe to release.
