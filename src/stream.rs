@@ -160,7 +160,10 @@ impl Source<'_> {
                 );
                 match rx.await {
                     Ok(Ok(_)) => Ok(None),
-                    _ => Err(StreamError::NvmeRead),
+                    Ok(Err(storage::StorageError::IoError { code })) => {
+                        Err(StreamError::NvmeRead(Some(code)))
+                    }
+                    _ => Err(StreamError::NvmeRead(None)),
                 }
             }
             Source::DramResident { .. } => Ok(None), // resident
@@ -303,7 +306,10 @@ impl Target<'_> {
                 );
                 match rx.await {
                     Ok(Ok(())) => Ok(()),
-                    _ => Err(StreamError::NvmeWrite),
+                    Ok(Err(storage::StorageError::IoError { code })) => {
+                        Err(StreamError::NvmeWrite(Some(code)))
+                    }
+                    _ => Err(StreamError::NvmeWrite(None)),
                 }
             }
             Target::DramResident => Ok(()),
@@ -364,8 +370,9 @@ impl Pool {
 /// Which stage failed — the caller maps this to its reply string + metric.
 #[derive(Clone, Copy)]
 pub enum StreamError {
-    NvmeRead,
-    NvmeWrite,
+    /// The errno of the failed disk I/O, when it returned one.
+    NvmeRead(Option<i32>),
+    NvmeWrite(Option<i32>),
     EfaRead,
     EfaWrite,
 }
@@ -378,18 +385,36 @@ pub(crate) fn reply_stream_err(
     e: StreamError,
 ) {
     use StreamError::*;
-    let (metric, err): (&std::sync::atomic::AtomicU64, &str) = match e {
-        NvmeRead => (&crate::info::DISK_READ_ERRORS, crate::errors::ERR_DISK_READ),
-        NvmeWrite => (
+    let (metric, err, errno): (&std::sync::atomic::AtomicU64, &str, Option<i32>) = match e {
+        NvmeRead(errno) => (
+            &crate::info::DISK_READ_ERRORS,
+            crate::errors::ERR_DISK_READ,
+            errno,
+        ),
+        NvmeWrite(errno) => (
             &crate::info::DISK_WRITE_ERRORS,
             crate::errors::ERR_DISK_WRITE,
+            errno,
         ),
-        EfaRead => (&crate::info::RDMA_READ_ERRORS, crate::errors::ERR_RDMA_READ),
+        EfaRead => (
+            &crate::info::RDMA_READ_ERRORS,
+            crate::errors::ERR_RDMA_READ,
+            None,
+        ),
         EfaWrite => (
             &crate::info::RDMA_WRITE_ERRORS,
             crate::errors::ERR_RDMA_WRITE,
+            None,
         ),
     };
+    // The reply carries only the generic string: log the cause, once per command.
+    if let Some(errno) = errno {
+        valkey_module::logging::log_warning(format!(
+            "largeobj: {}: {}",
+            err.strip_prefix("ERR ").unwrap_or(err),
+            std::io::Error::from_raw_os_error(errno)
+        ));
+    }
     crate::engine::reply_err(thread_ctx, metric, ValkeyError::Str(err));
 }
 
@@ -486,7 +511,8 @@ async fn test_inject_promotion_failure(p: &PromotionProgress<'_>) -> Result<(), 
         .ok();
     }
     p.dram_pool.remove_object(&p.object_id);
-    Err(StreamError::NvmeRead)
+    // As if the disk read returned EIO.
+    Err(StreamError::NvmeRead(Some(libc::EIO)))
 }
 
 /// The shared window loop for BOTH verbs: snapshot each batch, fan out

@@ -1828,6 +1828,14 @@ class TestTieredPromotionFailureRace(ValkeyLargeObjTestCaseBase):
             f"(before={errors_before} after={errors_after})"
         )
 
+    def test_disk_read_error_logs_the_errno(self):
+        """The reply says only "disk read failed"; the log says why."""
+        client = self.server.get_new_client()
+        client.execute_command('BLOB.TCP_SET', 'eio_key', os.urandom(32768))
+        with pytest.raises(ResponseError, match='disk read failed'):
+            client.execute_command('BLOB.TCP_GET', 'eio_key')
+        assert self.server.verify_string_in_logfile('disk read failed: Input/output error')
+
 
 # ─── TCP GET chunk order ─────────────────────────────────────────────────
 # A GET reads an object's chunks concurrently, and disk reads complete in any order.

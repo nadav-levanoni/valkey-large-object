@@ -983,7 +983,7 @@ async fn cmd_set_tiered_run(
         .write_header(fd.as_raw_fd(), disk_len, obj_len, crc, &hint)
         .is_err()
     {
-        crate::stream::reply_stream_err(&thread_ctx, crate::stream::StreamError::NvmeWrite);
+        crate::stream::reply_stream_err(&thread_ctx, crate::stream::StreamError::NvmeWrite(None));
         return;
     }
     test_pause_before_finalize().await;
