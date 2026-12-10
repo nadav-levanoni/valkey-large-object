@@ -55,25 +55,30 @@ fn pct(part: u64, whole: u64) -> String {
 }
 
 /// Main INFO handler, registered in `valkey_module!` as `info: lo_info`.
-pub fn lo_info(ctx: &InfoContext, _for_crash_report: bool) {
+pub fn lo_info(ctx: &InfoContext, for_crash_report: bool) {
     // Hide INFO while disabled, unless objects remain.
     if !crate::module_enabled() && LARGE_OBJECT_COUNT.load(Ordering::Relaxed) == 0 {
         return;
     }
-    if let Err(e) = info_sections(ctx) {
+    if let Err(e) = info_sections(ctx, for_crash_report) {
         valkey_module::logging::log_warning(format!("lo_info: failed to emit INFO: {e}"));
     }
 }
 
-fn info_sections(ctx: &InfoContext) -> ValkeyResult<()> {
+/// A crash report gets only the sections that read atomics. A panic aborts with its
+/// thread still holding any lock it took, and the report runs on that thread, so a
+/// section that takes the same lock would hang the server instead of letting it exit.
+fn info_sections(ctx: &InfoContext, for_crash_report: bool) -> ValkeyResult<()> {
     core_metrics_section(ctx)?;
-    evictions_section(ctx)?;
-    dram_pool_section(ctx)?;
-    disk_section(ctx)?;
-    disk_staging_section(ctx)?;
-    fd_section(ctx)?;
-    smartlog_section(ctx)?;
-    rdma_section(ctx)?;
+    if !for_crash_report {
+        evictions_section(ctx)?;
+        dram_pool_section(ctx)?;
+        disk_section(ctx)?;
+        disk_staging_section(ctx)?;
+        fd_section(ctx)?;
+        smartlog_section(ctx)?;
+        rdma_section(ctx)?;
+    }
     error_metrics_section(ctx)?;
     Ok(())
 }

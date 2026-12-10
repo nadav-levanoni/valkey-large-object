@@ -278,6 +278,17 @@ class TestLargeObjDram(ValkeyLargeObjTestCaseBase):
         assert 0 < used < 1
         assert dram['largeobj_dram_utilization_pct'] == round(used, 2)
 
+    def test_crash_report_lists_only_lock_free_sections(self):
+        """A crash report runs INFO on the crashing thread, which may hold a module lock.
+        It lists only the sections that take no lock."""
+        client = self.server.get_new_client()
+        client.execute_command('BLOB.TCP_SET', 'key', position_pattern(4096, 'A'))
+        with self.server.expect_crash(self):
+            client.execute_command('DEBUG', 'SEGFAULT')
+        wait_for_true(lambda: self.server.verify_string_in_logfile('largeobj_crc_mismatch'))
+        assert self.server.verify_string_in_logfile('largeobj_num_objects:1')
+        assert not self.server.verify_string_in_logfile('largeobj_dram_segments')
+
     # ─── BLOB.INFO tests ───────────────────────────────────────────────────
 
     def test_info(self):
