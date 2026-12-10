@@ -159,6 +159,14 @@ class TestLargeObjDram(ValkeyLargeObjTestCaseBase):
             f"Expected MEMORY USAGE >= {lo_value_size + payload_size}, got {mem}"
         )
 
+    def test_memory_usage_counts_the_allocated_buffers(self):
+        """One byte past a 4096-byte block takes a second block, and MEMORY USAGE counts it."""
+        client = self.server.get_new_client()
+        client.execute_command('BLOB.TCP_SET', 'memkey', position_pattern(4097, 'M'))
+        mem = client.execute_command('MEMORY', 'USAGE', 'memkey')
+        lo_value_size = 24
+        assert mem >= lo_value_size + 8192, f"Expected MEMORY USAGE >= {lo_value_size + 8192}, got {mem}"
+
     # ─── DEBUG DIGEST callback tests ──────────────────────────────────────
 
     def test_debug_digest(self):

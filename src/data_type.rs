@@ -115,9 +115,12 @@ impl LoValue {
     /// only when it is actually resident in DRAM:
     /// - DRAM-only mode: always (object lives exclusively in DRAM).
     /// - Tiered mode: only if the object has been promoted into DRAMPool.
+    ///
+    /// The payload counts as allocated: each chunk's buffer is rounded up to `IO_ALIGN`,
+    /// and chunk-size is a multiple of it, so the buffers total `align_up(len)`.
     pub fn memory_usage(&self) -> usize {
         let base = std::mem::size_of::<LoValue>();
-        let dram_usage = base + self.len as usize;
+        let dram_usage = base + crate::storage::align_up(self.len as usize);
         match crate::operating_mode() {
             crate::OperatingMode::Dram => dram_usage,
             crate::OperatingMode::Tiered => {
