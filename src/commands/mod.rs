@@ -83,6 +83,10 @@ fn parse_efa_addresses(
         if 0 == len {
             return Err(ValkeyError::Str(errors::ERR_INVALID_MEMORY_ADDR_LEN));
         }
+        // The last byte must fit in 64 bits, or the per-chunk addresses wrap around.
+        if addr.checked_add(len - 1).is_none() {
+            return Err(ValkeyError::Str(errors::ERR_INVALID_MEMORY_ADDR));
+        }
         addrs.push((addr, len as usize, rkey));
         total_addr_len = total_addr_len.saturating_add(len);
     }
@@ -506,6 +510,23 @@ mod tests {
         assert_eq!(
             reject(&["7", "64", "0"], 4096),
             errors::ERR_INVALID_MEMORY_ADDR_LEN
+        );
+    }
+
+    #[test]
+    fn an_address_past_the_end_of_the_address_space_is_rejected() {
+        // Ends one byte past u64::MAX.
+        let addr = (u64::MAX - 4094).to_string();
+        assert_eq!(
+            reject(&["7", &addr, "4096"], 4096),
+            errors::ERR_INVALID_MEMORY_ADDR
+        );
+        // Ends exactly at u64::MAX.
+        let addr = u64::MAX - 4095;
+        let args = vs(&["7", &addr.to_string(), "4096"]);
+        assert_eq!(
+            parse_efa_addresses(&args, 0, 4096).unwrap(),
+            vec![(addr, 4096, 7)]
         );
     }
 
