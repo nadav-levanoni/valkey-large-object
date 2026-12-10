@@ -979,10 +979,10 @@ async fn cmd_set_tiered_run(
     // After the CRC check, so a rejected SET skips it. A failure is an NVMe write
     // error; ObjectFile Drop unlinks the file and releases the budget.
     let hint = storage::KeyHint::new(thread_ctx.db as u32, &key_name);
-    if object_file
-        .write_header(fd.as_raw_fd(), disk_len, obj_len, crc, &hint)
-        .is_err()
-    {
+    if let Err(e) = object_file.write_header(fd.as_raw_fd(), disk_len, obj_len, crc, &hint) {
+        valkey_module::logging::log_warning(format!(
+            "largeobj: cannot write the header of {file_path}: {e}"
+        ));
         crate::stream::reply_stream_err(&thread_ctx, crate::stream::StreamError::NvmeWrite);
         return;
     }
